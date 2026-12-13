@@ -6,6 +6,8 @@
  */
 #include "main.h"
 #include "cmsis_os.h"
+#include "FreeRTOS.h"
+#include "task.h"
 #include <errno.h>
 #include <interface.h>
 #include <stdio.h>
@@ -21,6 +23,7 @@ extern volatile ImuState_t imu_state;
 extern UART_HandleTypeDef huart3;
 extern volatile uint32_t jetson_heartbeat_count;
 extern void setBodyValveCommand(uint8_t body, int16_t command);
+extern void setBodyManualCommand(uint8_t body, int16_t command);
 extern volatile uint16_t target_height_mm[6];
 extern volatile float encoder_height_mm[6];
 extern volatile int64_t encoder_position[6];
@@ -200,13 +203,7 @@ void interface::handle_packet(
              * Un comando directo de válvula
              * coloca ese cuerpo en modo manual.
              */
-            body_control_mode[body] =
-                BODY_CONTROL_MANUAL;
-
-            setBodyValveCommand(
-                body,
-                command
-            );
+            setBodyManualCommand(body, command);
 
             break;
         }
@@ -222,13 +219,7 @@ void interface::handle_packet(
                  body < BODY_COUNT;
                  body++)
             {
-                body_control_mode[body] =
-                    BODY_CONTROL_MANUAL;
-
-                setBodyValveCommand(
-                    body,
-                    0
-                );
+                setBodyManualCommand(body, 0);
             }
 
             break;
@@ -292,13 +283,7 @@ void interface::handle_packet(
                  * Consigna inválida:
                  * detener el cuerpo y salir de AUTO.
                  */
-                body_control_mode[body] =
-                    BODY_CONTROL_MANUAL;
-
-                setBodyValveCommand(
-                    body,
-                    0
-                );
+                setBodyManualCommand(body, 0);
 
                 break;
             }
@@ -311,6 +296,8 @@ void interface::handle_packet(
             /*
              * Consigna válida.
              */
+            taskENTER_CRITICAL();
+
             target_height_mm[body] =
                 heightMm;
 
@@ -335,6 +322,8 @@ void interface::handle_packet(
              */
             body_control_mode[body] =
                 BODY_CONTROL_AUTO;
+
+            taskEXIT_CRITICAL();
 
             break;
         }
@@ -375,13 +364,7 @@ void interface::handle_packet(
              * Después de reconocer la falla,
              * dejar el cuerpo detenido y en MANUAL.
              */
-            body_control_mode[body] =
-                BODY_CONTROL_MANUAL;
-
-            setBodyValveCommand(
-                body,
-                0
-            );
+            setBodyManualCommand(body, 0);
 
             break;
         }
@@ -1887,10 +1870,7 @@ void interface::handle_packet(
                     if (!body_control_config
                             .body_enabled[body])
                     {
-                        setBodyValveCommand(
-                            body,
-                            0
-                        );
+                        setBodyManualCommand(body, 0);
                     }
 
                     send_config_ack(

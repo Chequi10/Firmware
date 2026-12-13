@@ -637,6 +637,9 @@ typedef struct
 
 volatile ValveCommand_t valve_command[VALVE_COUNT] = {};
 
+volatile uint32_t body_control_generation[VALVE_COUNT] = {};
+
+
 
 
 /*
@@ -1496,6 +1499,39 @@ void Task_encoder(void *taskParmPtr)
     }
 }
 
+void setBodyManualCommand(uint8_t body, int16_t command)
+{
+    if (body >= VALVE_COUNT)
+    {
+        return;
+    }
+
+    taskENTER_CRITICAL();
+
+    ++body_control_generation[body];
+    body_control_mode[body] = BODY_CONTROL_MANUAL;
+    setBodyValveCommand(body, command);
+
+    taskEXIT_CRITICAL();
+}
+
+static void applyAutomaticValveCommand(
+    uint8_t body,
+    int16_t command,
+    uint32_t generation)
+{
+    taskENTER_CRITICAL();
+
+    if (body_control_mode[body] == BODY_CONTROL_AUTO &&
+        body_control_generation[body] == generation &&
+        jetson_connection_ok)
+    {
+        setBodyValveCommand(body, command);
+    }
+
+    taskEXIT_CRITICAL();
+}
+
 void Task_height_control(void *taskParmPtr)
 {
     (void)taskParmPtr;
@@ -1537,6 +1573,10 @@ void Task_height_control(void *taskParmPtr)
      */
     float previousIntegral[BODY_COUNT] = {};
 
+    uint32_t cycleGeneration[BODY_COUNT] = {};
+    uint32_t pidGeneration[BODY_COUNT] = {};
+
+
     bool integralUpdated[BODY_COUNT] = {};
 
     float previousHeight[BODY_COUNT] =
@@ -1569,6 +1609,16 @@ void Task_height_control(void *taskParmPtr)
              body < BODY_COUNT;
              body++)
         {
+            cycleGeneration[body] =
+                body_control_generation[body];
+
+            if (pidGeneration[body] != cycleGeneration[body])
+            {
+                integralError[body] = 0.0f;
+                pidInitialized[body] = false;
+                pidGeneration[body] = cycleGeneration[body];
+            }
+
             requestedCommand[body] = 0;
 
             integralUpdated[body] = false;
@@ -1946,9 +1996,10 @@ void Task_height_control(void *taskParmPtr)
                 if (body_control_mode[body] ==
                     BODY_CONTROL_AUTO)
                 {
-                    setBodyValveCommand(
+                    applyAutomaticValveCommand(
                         body,
-                        requestedCommand[body]
+                        requestedCommand[body],
+                        cycleGeneration[body]
                     );
                 }
             }
@@ -2184,9 +2235,10 @@ void Task_height_control(void *taskParmPtr)
                 }
 
 
-                setBodyValveCommand(
+                applyAutomaticValveCommand(
                     body,
-                    command
+                    command,
+                    cycleGeneration[body]
                 );
             }
         }
@@ -2289,6 +2341,8 @@ void Task_body_fault_monitor(void *taskParmPtr)
              * Todavía usamos TARGET_TIMEOUT fijo.
              * Lo cambiaremos en el próximo paso.
              */
+            taskENTER_CRITICAL();
+
             if (body_control_mode[body] ==
                 BODY_CONTROL_AUTO)
             {
@@ -2313,13 +2367,7 @@ void Task_body_fault_monitor(void *taskParmPtr)
                 	body_faults[body] |=
                         BODY_FAULT_TARGET_TIMEOUT;
 
-                    body_control_mode[body] =
-                        BODY_CONTROL_MANUAL;
-
-                    setBodyValveCommand(
-                        body,
-                        0
-                    );
+                    setBodyManualCommand(body, 0);
 
                     monitoring[body] =
                         false;
@@ -2327,10 +2375,12 @@ void Task_body_fault_monitor(void *taskParmPtr)
                     previousDirection[body] =
                         0;
 
+                    taskEXIT_CRITICAL();
                     continue;
                 }
             }
 
+            taskEXIT_CRITICAL();
 
             int16_t command =
                 valve_command[body].command;
@@ -2476,10 +2526,31 @@ void Task_body_fault_monitor(void *taskParmPtr)
     }
 }
 
+namespace
+{
+class ValveCriticalGuard
+{
+public:
+    ValveCriticalGuard()
+    {
+        taskENTER_CRITICAL();
+    }
+
+    ~ValveCriticalGuard()
+    {
+        taskEXIT_CRITICAL();
+    }
+
+    ValveCriticalGuard(const ValveCriticalGuard&) = delete;
+    ValveCriticalGuard& operator=(const ValveCriticalGuard&) = delete;
+};
+}
+
 void setBodyValveCommand(
     uint8_t body,
     int16_t command)
 {
+    ValveCriticalGuard guard;
     /*
      * body:
      * 0 = cuerpo 1
@@ -3007,10 +3078,12 @@ void Task_can1_axiomatic_tx(void *taskParmPtr)
          * Solamente se controla después de haber recibido
          * al menos un paquete válido.
          */
+        taskENTER_CRITICAL();
+
         if (jetson_connection_ok)
         {
             TickType_t elapsed =
-                currentTick - jetson_last_valid_packet_tick;
+                xTaskGetTickCount() - jetson_last_valid_packet_tick;
 
             if (elapsed > jetson_max_packet_gap)
             {
@@ -3032,10 +3105,7 @@ void Task_can1_axiomatic_tx(void *taskParmPtr)
                      * Cancelar AUTO ante pérdida
                      * de comunicación con Jetson.
                      */
-                    body_control_mode[body] =
-                        BODY_CONTROL_MANUAL;
-
-                    setBodyValveCommand(body, 0);
+                    setBodyManualCommand(body, 0);
                 }
 
                 /*
@@ -3057,6 +3127,8 @@ void Task_can1_axiomatic_tx(void *taskParmPtr)
 
             }
         }
+
+        taskEXIT_CRITICAL();
 
         /*
          * Transmitir por CAN1 las órdenes actuales

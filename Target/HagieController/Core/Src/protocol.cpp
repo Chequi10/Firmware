@@ -6,6 +6,8 @@
  */
 #include "protocol.h"
 #include "jetson_watchdog.h"
+#include "FreeRTOS.h"
+#include "task.h"
 #include <iostream>
 #include "fault_types.h"
 extern volatile uint32_t jetson_valid_packet_count;
@@ -118,6 +120,8 @@ void packet_decoder::handle_pkt_state_expecting_terminator()
 
         this->last_received_packet_t0 = now;
 
+        taskENTER_CRITICAL();
+
         jetson_last_valid_packet_tick = now;
         jetson_connection_ok = true;
         jetson_valid_packet_count++;
@@ -126,6 +130,8 @@ void packet_decoder::handle_pkt_state_expecting_terminator()
          * Limpiar la falla activa de timeout Jetson.
          */
         system_faults &= ~SYSTEM_FAULT_JETSON_TIMEOUT;
+
+        taskEXIT_CRITICAL();
         /*
 		* Actividad UART:
 		* cambia el estado del LED amarillo

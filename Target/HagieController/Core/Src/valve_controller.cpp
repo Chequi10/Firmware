@@ -1,4 +1,6 @@
 #include "valve_controller.h"
+#include "FreeRTOS.h"
+#include "task.h"
 
 ValveController::ValveController(
     CAN_HandleTypeDef *canHandle,
@@ -58,10 +60,14 @@ void ValveController::disableOutput(uint8_t output)
 
 void ValveController::disableAll()
 {
+    taskENTER_CRITICAL();
+
     for (uint8_t i = 0; i < OUTPUT_COUNT; i++)
     {
         outputs[i] = 0;
     }
+
+    taskEXIT_CRITICAL();
 }
 
 uint16_t ValveController::getOutput(uint8_t output) const
@@ -103,6 +109,8 @@ HAL_StatusTypeDef ValveController::send()
 
     uint8_t data[8] = {};
 
+    taskENTER_CRITICAL();
+
     for (uint8_t i = 0; i < OUTPUT_COUNT; i++)
     {
         uint16_t command = outputs[i];
@@ -115,6 +123,8 @@ HAL_StatusTypeDef ValveController::send()
         data[i] =
             static_cast<uint8_t>((command + 5) / 10);
     }
+
+    taskEXIT_CRITICAL();
 
     /*
      * PGN 0xFF00.
